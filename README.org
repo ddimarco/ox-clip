@@ -8,7 +8,8 @@ For Windows the html-clip-w32.py script will be installed in the ox-clip install
 
 Mac OSX needs textutils and pbcopy, which should be part of the standard utilities available on MacOSX.
 
-Linux needs a relatively modern xclip. https://github.com/astrand/xclip
+Linux needs a relatively modern xclip (for X11, https://github.com/astrand/xclip) or
+wl-clipboard (for Wayland, https://github.com/bugaevc/wl-clipboard).
 
 There is one command: =ox-clip-formatted-copy= that should work across Windows, Mac and Linux. I recommend you bind this to a key. I like H-k (Hyper-k).
 

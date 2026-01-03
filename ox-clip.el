@@ -38,8 +38,8 @@
 
 ;; Mac OSX needs textutils and pbcopy, which should be part of the base install.
 
-;; Linux needs a relatively modern xclip, preferrably a version of at least
-;; 0.12. https://github.com/astrand/xclip
+;; Linux needs a relatively modern xclip (preferrably a version of at least 0.12,
+;; https://github.com/astrand/xclip) or wl-clipboard (for Wayland).
 
 ;; The main command is `ox-clip-formatted-copy' that should work across
 ;; Windows, Mac and Linux. By default, it copies as html.
@@ -82,11 +82,21 @@ This can be a string, or an alist of (target . cmd)."
   :type '(choice string (list (cons string string))))
 
 
-(defcustom ox-clip-linux-cmd
+(defcustom ox-clip-x11-cmd
   "xclip -verbose -i \"%f\" -t text/html -selection clipboard"
-  "Command to copy formatted text on linux.
+  "Command to copy formatted text on linux (X11).
 This can be a string, or an alist of (target . cmd). You must
 include %f in hte command. It will be converted to a generated
+temporary filename at run-time."
+  :group 'ox-clip
+  :type '(choice string (list (cons string string))))
+
+
+(defcustom ox-clip-wayland-cmd
+  "cat \"%f\" | wl-copy --type text/html"
+  "Command to copy formatted text on linux (Wayland).
+This can be a string, or an alist of (target . cmd). You must
+include %f in the command. It will be converted to a generated
 temporary filename at run-time."
   :group 'ox-clip
   :type '(choice string (list (cons string string))))
@@ -386,11 +396,20 @@ Used when creating preview images for copying."
 (defun ox-clip-get-command (options)
   "Get the command form OPTIONS.
 OPTIONS is one of `ox-clip-w32-cmd', `ox-clip-osx-cmd', or
-`ox-clip-linux-cmd'. Those may be a string, or a list of
+`ox-clip-x11-cmd'. Those may be a string, or a list of
 candidates to choose from."
   (if (stringp options)
       options
     (cdr (assoc (completing-read "Copy to: " options) options))))
+
+
+(defun ox-clip-detect-display-server ()
+  "Detect if running on Wayland or X11 on Linux.
+Returns :wayland or :x11, or nil if not on Linux."
+  (when (eq system-type 'gnu/linux)
+    (if (getenv "WAYLAND_DISPLAY")
+        :wayland
+      :x11)))
 
 
 ;;;###autoload
@@ -436,18 +455,20 @@ export the current `org-mode' subtree, including hidden content."
                (point-min)
                (point-max)
                (ox-clip-get-command ox-clip-osx-cmd))))
-           ((eq system-type 'gnu/linux)
-            ;; For some reason shell-command on region does not work with xclip.
-	    (let* ((tmpfile (make-temp-file "ox-clip-" nil ".html"
+            ((eq system-type 'gnu/linux)
+	    (let* ((display-server (ox-clip-detect-display-server))
+		   (cmd (if (eq display-server :wayland)
+			    (ox-clip-get-command ox-clip-wayland-cmd)
+			  (ox-clip-get-command ox-clip-x11-cmd)))
+		   (tmpfile (make-temp-file "ox-clip-" nil ".html"
 					    (with-current-buffer buf (buffer-string))))
-		   (proc (apply
-			  'start-process "ox-clip" "*ox-clip*"
-			  (split-string-and-unquote
-			   (format-spec
-			    (ox-clip-get-command ox-clip-linux-cmd)
-			    `((?f . ,tmpfile)))
-			   " "))))
-	      (set-process-query-on-exit-flag proc nil))))
+		   (full-cmd (format-spec cmd `((?f . ,tmpfile)))))
+	      (if (eq display-server :wayland)
+		  (call-process-shell-command full-cmd)
+		(let ((proc (apply
+			     'start-process "ox-clip" "*ox-clip*"
+			     (split-string-and-unquote full-cmd " "))))
+		  (set-process-query-on-exit-flag proc nil))))))
           (kill-buffer buf)))
     ;; Use htmlize when not in org-mode.
     (let ((html (htmlize-region-for-paste r1 r2)))
@@ -467,15 +488,18 @@ export the current `org-mode' subtree, including hidden content."
            (point-max)
            (ox-clip-get-command ox-clip-osx-cmd))))
        ((eq system-type 'gnu/linux)
-	(let* ((tmpfile (make-temp-file "ox-clip-" nil ".html" html))
-	       (proc (apply
-		      'start-process "ox-clip" "*ox-clip*"
-		      (split-string-and-unquote
-		       (format-spec
-			(ox-clip-get-command ox-clip-linux-cmd)
-			`((?f . ,tmpfile)))
-		       " "))))
-	  (set-process-query-on-exit-flag proc nil)))))))
+	(let* ((display-server (ox-clip-detect-display-server))
+	       (cmd (if (eq display-server :wayland)
+			(ox-clip-get-command ox-clip-wayland-cmd)
+		      (ox-clip-get-command ox-clip-x11-cmd)))
+	       (tmpfile (make-temp-file "ox-clip-" nil ".html" html))
+	       (full-cmd (format-spec cmd `((?f . ,tmpfile)))))
+	  (if (eq display-server :wayland)
+	      (call-process-shell-command full-cmd)
+	    (let ((proc (apply
+			  'start-process "ox-clip" "*ox-clip*"
+			  (split-string-and-unquote full-cmd " "))))
+	      (set-process-query-on-exit-flag proc nil)))))))))
 
 
 ;; * copy images / latex fragments to the clipboard
@@ -542,10 +566,13 @@ images. Currently only works on Linux."
 	(do-applescript
 	 (format "set the clipboard to POSIX file \"%s\"" (expand-file-name image-file))))
        ((eq system-type 'gnu/linux)
-	(call-process-shell-command
-	 (format "xclip -selection clipboard -t image/%s -i %s"
-		 (file-name-extension image-file)
-		 image-file)))))
+	(let* ((display-server (ox-clip-detect-display-server))
+	       (ext (file-name-extension image-file))
+	       (cmd (if (eq display-server :wayland)
+			(format "cat %s | wl-copy --type image/%s" image-file ext)
+		      (format "xclip -selection clipboard -t image/%s -i %s"
+			      ext image-file))))
+	  (call-process-shell-command cmd)))))
     (message "Copied %s" image-file)))
 
 
